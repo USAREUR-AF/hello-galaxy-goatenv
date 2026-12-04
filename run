@@ -2,7 +2,7 @@
 # run — rehearse the four tutorials on this worked example and compare each with
 # its recorded checkpoint.
 #
-#   ./run [<goatbuilder binary>] [--record]
+#   ./run [<goatbuilder binary>] [--work <dir>] [--record]
 #
 # The binary defaults to $GOATBUILDER, then `goatbuilder` on PATH: build it from
 # goatcore (cd crates && cargo build --release -p goatbuilder). The acceptance
@@ -11,22 +11,34 @@
 #
 # Each rehearsal is the "Rehearse it on the fixture" commands of the matching
 # tutorial in goatcore (docs/tutorials/), with this repository's root in place of
-# ops/goatbuilder/fixtures/goatnet-from-scratch/ (tutorial 3's fixture is copied to
-# a fixed path first: rehearse_03 says why). Output is normalised the
+# ops/goatbuilder/fixtures/goatnet-from-scratch/ (tutorial 3's fixture is copied
+# beside its working folder first: rehearse_03 says why). Output is normalised the
 # way goatcore's ops/tutorials/check.sh normalises it (the millisecond timing, the
 # scratch directory) and diffed against checkpoints/<tutorial>.txt. Any
 # difference fails. --record rewrites the checkpoints; review the diff.
+#
+# Every file a rehearsal writes goes under the work directory, one folder per
+# step: --work <dir> (it must not hold a folder of a step's name), else a new
+# `mktemp -d` that is removed at the end. Tutorial 3's working folder and fixture
+# are <work>/03-boundary-node/goat-peering-rehearsal{,-fixture}; its checkpoint
+# prints them as /tmp/goat-peering-rehearsal{,-fixture}, and its value list is
+# wrapped to the terminal width, so wrapped lines are joined before the diff.
+#
+# Every step runs, whatever the one before it did; a summary line names each
+# step that failed, and the exit status is 1 when any did.
 #
 # Bash 3.2 portable.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-GB="" RECORD=""
-for a in "$@"; do
-  case "$a" in
+GB="" RECORD="" WORKDIR=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --record) RECORD=1 ;;
-    *) GB="$a" ;;
+    --work) [ "$#" -ge 2 ] || { echo "run: --work needs a directory" >&2; exit 2; }; WORKDIR="$2"; shift ;;
+    *) GB="$1" ;;
   esac
+  shift
 done
 GB="${GB:-${GOATBUILDER:-$(command -v goatbuilder || true)}}"
 [ -n "$GB" ] || { echo "run: no goatbuilder (pass a path, set GOATBUILDER, or put it on PATH)" >&2; exit 2; }
@@ -40,6 +52,13 @@ if [ -z "${GOAT_REPO:-}" ] || [ ! -f "$GOAT_REPO/ops/validation/acceptance-tests
   echo "run: set GOAT_REPO to a checkout of usareur-af/goatcore; the assay plan reads its acceptance manifest" >&2; exit 2
 fi
 GOAT_REPO="$(cd "$GOAT_REPO" && pwd)"
+if [ -n "$WORKDIR" ]; then
+  mkdir -p "$WORKDIR"
+else
+  WORKDIR="$(mktemp -d)"
+  trap 'rm -rf "$WORKDIR"' EXIT
+fi
+WORKDIR="$(cd "$WORKDIR" && pwd)"
 
 rehearse_00() {
   WORK="$(mktemp -d)/pasture"
@@ -68,23 +87,33 @@ rehearse_02() {
 }
 
 rehearse_03() {
-  WORK=/tmp/goat-peering-rehearsal
-  rm -rf "$WORK"; mkdir -p "$WORK"
+  WORK="$TMPDIR/goat-peering-rehearsal"
+  mkdir -p "$WORK"
   printf '{"transport":{"kind":"ipsec-fips"}}' > "$WORK/agreement.json"
   # The plan page prints the commands it would run and every value with its
   # source, wrapped to the terminal width, so a path in them must not depend on
   # where the two checkouts are: the plan runs from goatcore's root as `-C .`, as
-  # the tutorial runs it, with the fixture at a fixed path beside the working
-  # directory.
-  FIXTURE=/tmp/goat-peering-rehearsal-fixture
-  rm -rf "$FIXTURE"; cp -R "$ROOT/03-boundary-node" "$FIXTURE"
+  # the tutorial runs it, with the fixture beside the working directory, under
+  # one prefix that the comparison maps to the checkpoint's fixed path.
+  FIXTURE="$TMPDIR/goat-peering-rehearsal-fixture"
+  cp -R "$ROOT/03-boundary-node" "$FIXTURE"
   (cd "$GOAT_REPO" && GOAT_BIN=goat goatbuilder -C . --mock "$FIXTURE" \
     federate hello-ally --as zagros --work "$WORK" --dry-run)
 }
 
-fail=0
+# A wrapped line (six spaces, then text) joined to the line before it, and a
+# shell continuation (` \`) at the wrap dropped, so a path of another length
+# compares equal.
+unwrap() {
+  awk 'NR > 1 && /^      [^ ]/ { sub(/^ +/, ""); sub(/ \\$/, "", buf); buf = buf " " $0; next }
+       { if (NR > 1) print buf; buf = $0 }
+       END { if (NR > 0) print buf }'
+}
+
+failed=""
 for name in 00-goatlite 01-new-goatnet 02-first-federated-node 03-boundary-node; do
-  scratch="$(mktemp -d)"
+  scratch="$WORKDIR/$name"
+  mkdir "$scratch" || { echo "FAIL  $name: $scratch already exists; give --work an empty directory"; failed="$failed $name"; continue; }
   shim="$scratch/bin"; mkdir -p "$shim"; ln -s "$GB" "$shim/goatbuilder"
   out="$(cd "$ROOT" && export PATH="$shim:$PATH" TMPDIR="$scratch" && case "$name" in
     00-*) rehearse_00 ;;
@@ -92,20 +121,24 @@ for name in 00-goatlite 01-new-goatnet 02-first-federated-node 03-boundary-node;
     02-*) rehearse_02 ;;
     03-*) rehearse_03 ;;
   esac 2>&1)" || {
-    echo "FAIL  $name: the rehearsal exited non-zero"; echo "$out" | sed 's/^/      /' | tail -20
-    fail=1; rm -rf "$scratch"; continue; }
-  norm="$(printf '%s\n' "$out" | sed -E -e "s#${scratch}[^ ]*#<scratch>#g" -e 's/ in [0-9]+ ms/ in <n> ms/g')"
-  rm -rf "$scratch"
+    echo "FAIL  $name: the rehearsal exited non-zero"; echo "$out" | sed 's/^/      /' | tail -20 || true
+    failed="$failed $name"; continue; }
+  norm="$(printf '%s\n' "$out" | sed -E -e "s#${scratch}/goat-peering-rehearsal#/tmp/goat-peering-rehearsal#g" \
+    -e "s#${scratch}[^ ]*#<scratch>#g" -e 's/ in [0-9]+ ms/ in <n> ms/g')"
   want="$ROOT/checkpoints/$name.txt"
   if [ -n "$RECORD" ]; then
     printf '%s\n' "$norm" > "$want"; echo "recorded $name -> checkpoints/$name.txt"; continue
   fi
-  if diff -u "$want" <(printf '%s\n' "$norm") > /dev/null; then
+  if diff -u <(unwrap < "$want") <(printf '%s\n' "$norm" | unwrap) > /dev/null; then
     echo "ok    $name: the rehearsal matches checkpoints/$name.txt ($(wc -l < "$want" | tr -d ' ') lines)"
   else
     echo "FAIL  $name: the rehearsal no longer matches checkpoints/$name.txt"
-    diff -u "$want" <(printf '%s\n' "$norm") | sed 's/^/      /' | head -40
-    fail=1
+    diff -u <(unwrap < "$want") <(printf '%s\n' "$norm" | unwrap) | sed 's/^/      /' | head -40 || true
+    failed="$failed $name"
   fi
 done
-exit "$fail"
+if [ -n "$failed" ]; then
+  echo "run: failed:$failed"
+  exit 1
+fi
+if [ -n "$RECORD" ]; then echo "run: recorded all four checkpoints"; else echo "run: all four rehearsals match their checkpoints"; fi
