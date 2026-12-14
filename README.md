@@ -25,12 +25,23 @@ Each step directory is a `goatbuilder --mock` fixture: the declaration (`goatbui
 
 ## Run it
 
-You need `goatbuilder` built from `goatcore` at the ref in `GOATBUILDER_REF` (`cd crates && cargo build --release -p goatbuilder`, then put it on your `PATH` or set `GOATBUILDER`), and a checkout of `goatcore` in `GOAT_REPO` (the acceptance assay reads its manifest).
+You need `goatbuilder` built from `goatcore` at the commit in `GOATBUILDER_REF`, and a checkout of `goatcore` at that commit in `GOAT_REPO` (the acceptance assay reads its manifest). No goatbuilder release is cut at that commit, so build it there. One clone serves as both:
 
 ```bash
-GOAT_REPO=../goatcore ./run            # rehearses all four steps and compares them with checkpoints/
-GOAT_REPO=../goatcore ./run --record   # re-records the checkpoints after a deliberate change
+git clone https://github.com/usareur-af/goatcore ../goatcore
+git -C ../goatcore checkout "$(cat GOATBUILDER_REF)"
+(cd ../goatcore/crates && cargo build --locked --release -p goatbuilder)
 ```
+
+Then rehearse:
+
+```bash
+GOAT_REPO=../goatcore ./run ../goatcore/crates/target/release/goatbuilder                    # rehearses all four steps and compares them with checkpoints/
+GOAT_REPO=../goatcore ./run ../goatcore/crates/target/release/goatbuilder --work ./rehearsal # the same, keeping every file it wrote under ./rehearsal
+GOAT_REPO=../goatcore ./run ../goatcore/crates/target/release/goatbuilder --record           # re-records the checkpoints after a deliberate change
+```
+
+`run` writes only under its work directory: `--work <dir>`, else a temporary directory it removes at the end. It runs all four steps whatever the result of the one before, prints `ok` or `FAIL` for each, ends with the names of the steps that failed, and exits 1 if any did. The binary may also come from `GOATBUILDER` or `goatbuilder` on your `PATH`.
 
 Nothing touches a network: a scripted converger stands in for the hosts, so every verb runs for real against files and the output is the same every time.
 
