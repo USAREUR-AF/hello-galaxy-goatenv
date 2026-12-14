@@ -25,14 +25,26 @@ Each step directory is a `goatbuilder --mock` fixture: the declaration (`goatbui
 
 ## Run it
 
-You need `goatbuilder` built from `goatcore` at the ref in `GOATBUILDER_REF` (`cd crates && cargo build --release -p goatbuilder`, then put it on your `PATH` or set `GOATBUILDER`), and a checkout of `goatcore` in `GOAT_REPO` (the acceptance assay reads its manifest).
+Use Bash, Python 3 with PyYAML and the Rust toolchain. Start at the root of
+this repository with a sibling `../goatcore` checkout at the commit in
+[`GOATBUILDER_REF`](GOATBUILDER_REF). Use the same checkout for the builder
+and the acceptance manifest.
+
+Use a disposable environment for the first run. Step 3 of [the rehearsal](run)
+replaces `/tmp/goat-peering-rehearsal` and `/tmp/goat-peering-rehearsal-fixture`.
+Check both paths before you start. If either contains work you need, stop.
 
 ```bash
-GOAT_REPO=../goatcore ./run            # rehearses all four steps and compares them with checkpoints/
-GOAT_REPO=../goatcore ./run --record   # re-records the checkpoints after a deliberate change
+(cd ../goatcore/crates && cargo build --locked --release -p goatbuilder) &&
+  GOAT_REPO=../goatcore ./run ../goatcore/crates/target/release/goatbuilder
 ```
 
-Nothing touches a network: a scripted converger stands in for the hosts, so every verb runs for real against files and the output is the same every time.
+Expect four `ok` lines, one per tutorial in [`checkpoints/`](checkpoints/).
+The rehearsal uses a scripted converger and local files. A mismatch prints
+a diff and fails the run.
+
+Only when maintaining the examples, use `--record` to replace the saved
+checkpoints after an intentional change. Review the resulting diff.
 
 ## Build on your own base images
 
